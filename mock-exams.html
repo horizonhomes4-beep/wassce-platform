@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mock Exams — MathCloud Tutorial</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/testbuilder.js"></script>
+<script src="js/seed-data.js"></script>
+<script src="js/layout.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  const session = mcRequireStudentSession();
+  mcRenderShell({ role: 'student', active: 'mock', title: 'Mock Exams', subtitle: 'Real WASSCE paper structure — Objective &amp; Theory', userName: session?.name || '' });
+  mcGuardActiveDevice(session.studentId, () => { MCModal.deviceLocked(); setTimeout(() => { MCSession.clear(); location.href = 'index.html'; }, 3500); });
+  document.getElementById('mcLogoutBtn').addEventListener('click', async () => { await mcStudentLogout(session.studentId); location.href = 'index.html'; });
+</script>
+
+<div id="mcMount"></div>
+<template id="tplContent">
+  <div class="filter-bar">
+    <select id="fSubject"><option value="">All my subjects</option></select>
+    <select id="fPaper">
+      <option value="">Both papers</option>
+      <option value="objective">Paper 1 — Objective</option>
+      <option value="theory">Paper 2 — Theory</option>
+    </select>
+    <span class="filter-count" id="fCount"></span>
+  </div>
+  <div id="paperList"></div>
+</template>
+
+<script>
+  document.getElementById('mcPageContent').innerHTML = document.getElementById('tplContent').innerHTML;
+  let SUBJECTS = [];
+
+  async function load() {
+    const [subjSnap, studentSnap] = await Promise.all([db.ref('subjects').once('value'), db.ref(`students/${session.studentId}`).once('value')]);
+    const subjectsObj = subjSnap.val() || {};
+    const assigned = (studentSnap.val() || {}).assignedSubjects || {};
+    SUBJECTS = Object.entries(subjectsObj).filter(([id]) => assigned[id]).map(([id, s]) => ({ id, ...s }));
+    const sel = document.getElementById('fSubject');
+    SUBJECTS.forEach(s => sel.insertAdjacentHTML('beforeend', `<option value="${s.id}">${s.name}</option>`));
+    render();
+  }
+
+  function render() {
+    const subjFilter = document.getElementById('fSubject').value;
+    const paperFilter = document.getElementById('fPaper').value;
+    const list = SUBJECTS.filter(s => !subjFilter || s.id === subjFilter);
+    const box = document.getElementById('paperList');
+
+    if (!list.length) { box.innerHTML = `<div class="empty-state"><div class="e-ico">📭</div><p>No subjects assigned yet.</p></div>`; document.getElementById('fCount').textContent = ''; return; }
+
+    let cardsCount = 0;
+    box.innerHTML = list.map(s => {
+      const papers = s.papers || {};
+      const objDef = { ...WASSCE_PAPER_DEFAULTS.objective, ...(papers.objective || {}) };
+      const theoryDef = { ...WASSCE_PAPER_DEFAULTS.theory, ...(papers.theory || {}) };
+      const rows = [];
+      if (!paperFilter || paperFilter === 'objective') { rows.push({ type: 'objective', def: objDef }); cardsCount++; }
+      if (!paperFilter || paperFilter === 'theory') { rows.push({ type: 'theory', def: theoryDef }); cardsCount++; }
+      return `
+        <div class="card card-pad mt-16">
+          <h4>${s.icon || '📘'} ${s.name}</h4>
+          ${rows.map(r => `
+            <div class="paper-card" style="border:1px solid var(--line);margin-top:12px;">
+              <div class="p-tag">${r.type === 'objective' ? 'P1' : 'P2'}</div>
+              <div class="p-info">
+                <h5>${r.def.label}</h5>
+                <div class="p-meta">
+                  <span>⏱ ${r.def.durationMins} mins</span>
+                  <span>❓ ${r.def.questionCount} question${r.def.questionCount === 1 ? '' : 's'}</span>
+                  ${r.type === 'theory' ? `<span>✍️ self-marked with guide</span>` : `<span>✅ auto-scored</span>`}
+                </div>
+              </div>
+              <button class="btn btn-accent" data-subj="${s.id}" data-subjname="${s.name}" data-paper="${r.type}">Start</button>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }).join('');
+
+    document.getElementById('fCount').textContent = `${cardsCount} paper${cardsCount === 1 ? '' : 's'} available`;
+
+    box.querySelectorAll('[data-subj]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>';
+        const s = SUBJECTS.find(x => x.id === btn.dataset.subj);
+        const papers = s.papers || {};
+        const type = btn.dataset.paper;
+        const def = { ...WASSCE_PAPER_DEFAULTS[type], ...(papers[type] || {}) };
+        MCModal.confirm(
+          `Start ${s.name} — ${def.label}?`,
+          `This mock is timed: ${def.durationMins} minutes for ${def.questionCount} questions, matching the real WASSCE format. Once started, the timer cannot be paused.`,
+          async () => { await mcStartMock(s.id, s.name, type, def); },
+          { yesLabel: 'Begin mock exam' }
+        );
+        btn.disabled = false; btn.textContent = 'Start';
+      });
+    });
+  }
+
+  document.getElementById('fSubject').addEventListener('change', render);
+  document.getElementById('fPaper').addEventListener('change', render);
+  load().catch(() => MCModal.error('Could not load mock exams', 'Please refresh the page.'));
+</script>
+</body>
+</html>

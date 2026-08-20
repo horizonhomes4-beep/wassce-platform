@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Question Bank — MathCloud Admin</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+<script>window.MathJax = { tex: { inlineMath: [['\\(', '\\)']], displayMath: [['\\[', '\\]']] }, svg: { fontCache: 'global' } };</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" defer></script>
+</head>
+<body>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/admin-common.js"></script>
+<script src="js/layout.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  mcRequireAdmin((user) => {
+    mcRenderShell({ role: 'admin', active: 'questions', title: 'Question Bank', subtitle: 'Add manually or bulk-upload via Excel', userName: user.email });
+    mcWireAdminLogout();
+    init();
+  });
+</script>
+
+<div id="mcMount"></div>
+<template id="tplContent">
+  <div class="grid grid-2" style="margin-bottom:20px;">
+    <div class="card card-pad">
+      <h4>📥 Bulk upload from Excel</h4>
+      <p class="text-sm text-muted">Use our template so subjects, topics and answers map correctly.</p>
+      <a class="btn btn-ghost btn-sm" href="assets/sample-questions-template.xlsx" download>⬇ Download sample template</a>
+      <div class="dropzone mt-16" id="dropzone">
+        <div style="font-size:24px;">📄</div>
+        <p class="mt-8">Drop your .xlsx file here, or click to browse</p>
+        <input type="file" id="fileInput" accept=".xlsx,.xls" style="display:none;">
+      </div>
+    </div>
+    <div class="card card-pad">
+      <h4>➕ Add a single question</h4>
+      <p class="text-sm text-muted">For quick one-off additions — includes full explanation and MathJax preview.</p>
+      <button class="btn btn-primary mt-16" id="addOneBtn">+ Add question manually</button>
+    </div>
+  </div>
+
+  <div class="filter-bar">
+    <select id="fSubject"><option value="">All subjects</option></select>
+    <select id="fTopic"><option value="">All topics</option></select>
+    <select id="fPaper"><option value="">Both papers</option><option value="1">Paper 1 (Objective)</option><option value="2">Paper 2 (Theory)</option></select>
+    <select id="fDifficulty"><option value="">Any difficulty</option><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select>
+    <input type="search" id="fSearch" placeholder="Search question text…">
+    <span class="filter-count" id="fCount"></span>
+  </div>
+  <div id="qList"></div>
+</template>
+
+<script>
+  document.getElementById('mcPageContent').innerHTML = document.getElementById('tplContent').innerHTML;
+  let SUBJECTS = {}, ALL_Q = [];
+  const params = new URLSearchParams(location.search);
+
+  async function init() {
+    const snap = await db.ref('subjects').once('value');
+    SUBJECTS = snap.val() || {};
+    const fSubject = document.getElementById('fSubject');
+    Object.entries(SUBJECTS).forEach(([id, s]) => fSubject.insertAdjacentHTML('beforeend', `<option value="${id}">${s.name}</option>`));
+    if (params.get('subject')) fSubject.value = params.get('subject');
+    populateTopics();
+    if (params.get('topic')) document.getElementById('fTopic').value = params.get('topic');
+
+    await loadQuestions();
+    render();
+
+    fSubject.addEventListener('change', () => { populateTopics(); render(); });
+    ['fTopic', 'fPaper', 'fDifficulty', 'fSearch'].forEach(id => document.getElementById(id).addEventListener('input', render));
+    document.getElementById('addOneBtn').addEventListener('click', () => openQuestionModal());
+    document.getElementById('dropzone').addEventListener('click', () => document.getElementById('fileInput').click());
+    document.getElementById('fileInput').addEventListener('change', (e) => handleFile(e.target.files[0]));
+    const dz = document.getElementById('dropzone');
+    ['dragover', 'dragleave', 'drop'].forEach(evt => dz.addEventListener(evt, (e) => e.preventDefault()));
+    dz.addEventListener('dragover', () => dz.classList.add('drag'));
+    dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+    dz.addEventListener('drop', (e) => { dz.classList.remove('drag'); handleFile(e.dataTransfer.files[0]); });
+  }
+
+  function populateTopics() {
+    const sid = document.getElementById('fSubject').value;
+    const fTopic = document.getElementById('fTopic');
+    fTopic.innerHTML = '<option value="">All topics</option>';
+    if (sid && SUBJECTS[sid]) Object.entries(SUBJECTS[sid].topics || {}).forEach(([tid, t]) => fTopic.insertAdjacentHTML('beforeend', `<option value="${tid}">${t.name}</option>`));
+  }
+
+  async function loadQuestions() {
+    const snap = await db.ref('questions').once('value');
+    const obj = snap.val() || {};
+    ALL_Q = [];
+    Object.entries(obj).forEach(([subjectId, topics]) => {
+      Object.entries(topics).forEach(([topicId, qs]) => {
+        Object.entries(qs).forEach(([qid, q]) => ALL_Q.push({ id: qid, subjectId, topicId, ...q }));
+      });
+    });
+  }
+
+  function subjectName(id) { return SUBJECTS[id]?.name || id; }
+  function topicName(sid, tid) { return SUBJECTS[sid]?.topics?.[tid]?.name || tid; }
+
+  function render() {
+    const sid = document.getElementById('fSubject').value;
+    const tid = document.getElementById('fTopic').value;
+    const paper = document.getElementById('fPaper').value;
+    const diff = document.getElementById('fDifficulty').value;
+    const search = document.getElementById('fSearch').value.toLowerCase();
+    let list = ALL_Q.filter(q =>
+      (!sid || q.subjectId === sid) && (!tid || q.topicId === tid) &&
+      (!paper || (q.paper || '1') === paper) && (!diff || q.difficulty === diff) &&
+      (!search || (q.text || '').toLowerCase().includes(search))
+    );
+    document.getElementById('fCount').textContent = `${list.length} question${list.length === 1 ? '' : 's'}`;
+    const box = document.getElementById('qList');
+    box.innerHTML = list.length ? `<div class="table-wrap"><table class="data-table">
+      <thead><tr><th>Question</th><th>Subject / Topic</th><th>Paper</th><th>Difficulty</th><th></th></tr></thead>
+      <tbody>${list.map(q => `
+        <tr>
+          <td style="max-width:360px;">${(q.text || '').replace(/<[^>]+>/g, '').slice(0, 100)}${(q.text || '').length > 100 ? '…' : ''}</td>
+          <td class="text-sm">${subjectName(q.subjectId)}<br><span class="text-muted">${topicName(q.subjectId, q.topicId)}</span></td>
+          <td>${(q.paper || '1') === '2' ? '<span class="badge badge-amber">Theory</span>' : '<span class="badge badge-teal">Objective</span>'}</td>
+          <td><span class="badge badge-navy">${q.difficulty || '—'}</span></td>
+          <td><div class="flex gap-8">
+            <button class="btn btn-ghost btn-sm" data-edit="${q.subjectId}|${q.topicId}|${q.id}">Edit</button>
+            <button class="btn btn-danger btn-sm" data-del="${q.subjectId}|${q.topicId}|${q.id}">Delete</button>
+          </div></td>
+        </tr>
+      `).join('')}</tbody>
+    </table></div>` : `<div class="empty-state"><div class="e-ico">❓</div><p>No questions match these filters yet.</p></div>`;
+
+    box.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => {
+      const [s, t, id] = b.dataset.edit.split('|');
+      openQuestionModal(ALL_Q.find(q => q.subjectId === s && q.topicId === t && q.id === id));
+    }));
+    box.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => {
+      const [s, t, id] = b.dataset.del.split('|');
+      MCModal.confirm('Delete this question?', 'This cannot be undone.', async () => {
+        await db.ref(`questions/${s}/${t}/${id}`).remove();
+        ALL_Q = ALL_Q.filter(q => !(q.subjectId === s && q.topicId === t && q.id === id));
+        render();
+        MCModal.toast('Question deleted.', 'success');
+      }, { danger: true, yesLabel: 'Delete' });
+    }));
+  }
+
+  function openQuestionModal(q = null) {
+    const isEdit = !!q;
+    const subjOptions = Object.entries(SUBJECTS).map(([id, s]) => `<option value="${id}" ${isEdit && q.subjectId === id ? 'selected' : ''}>${s.name}</option>`).join('');
+    const overlay = MCModal.show({
+      type: 'info', wide: true, title: isEdit ? 'Edit question' : 'Add a question',
+      bodyHtml: `
+        <div class="grid grid-2">
+          <div class="field"><label>Subject</label><select id="qSubject"><option value="">— Select —</option>${subjOptions}</select></div>
+          <div class="field"><label>Topic</label><select id="qTopic"><option value="">— Select subject first —</option></select></div>
+        </div>
+        <div class="grid grid-2">
+          <div class="field"><label>Paper</label><select id="qPaper"><option value="1" ${(!isEdit || q.paper !== '2') ? 'selected' : ''}>Paper 1 — Objective</option><option value="2" ${isEdit && q.paper === '2' ? 'selected' : ''}>Paper 2 — Theory</option></select></div>
+          <div class="field"><label>Difficulty</label><select id="qDiff"><option value="easy" ${isEdit && q.difficulty === 'easy' ? 'selected' : ''}>Easy</option><option value="medium" ${!isEdit || q.difficulty === 'medium' ? 'selected' : ''}>Medium</option><option value="hard" ${isEdit && q.difficulty === 'hard' ? 'selected' : ''}>Hard</option></select></div>
+        </div>
+        <div class="field"><label>Question text <span class="text-muted">(use \\( \\) for inline maths, \\[ \\] for equations)</span></label><textarea id="qText" rows="3">${isEdit ? (q.text || '').replace(/</g, '&lt;') : ''}</textarea></div>
+        <div id="optionsArea"></div>
+        <div class="field"><label id="explainLabel">Explanation</label><textarea id="qExplain" rows="3">${isEdit ? (q.explanation || '').replace(/</g, '&lt;') : ''}</textarea></div>
+      `,
+      actions: [
+        { label: 'Cancel' },
+        {
+          label: isEdit ? 'Save changes' : 'Add question', primary: true, closeOnClick: false,
+          onClick: async () => {
+            const subjectId = document.getElementById('qSubject').value;
+            const topicId = document.getElementById('qTopic').value;
+            const paper = document.getElementById('qPaper').value;
+            const text = document.getElementById('qText').value.trim();
+            const difficulty = document.getElementById('qDiff').value;
+            const explanation = document.getElementById('qExplain').value.trim();
+            if (!subjectId || !topicId || !text) { MCModal.warn('Missing details', 'Please choose a subject, topic and enter the question text.'); return; }
+            let record = { text, explanation, difficulty, paper };
+            if (paper === '1') {
+              const opts = [...document.querySelectorAll('.optInput')].map(i => i.value.trim()).filter(Boolean);
+              const correctIndex = parseInt(document.querySelector('input[name="correctOpt"]:checked')?.value ?? '-1');
+              if (opts.length < 2) { MCModal.warn('Add options', 'Please provide at least two options.'); return; }
+              if (correctIndex < 0) { MCModal.warn('Mark the correct answer', 'Please select which option is correct.'); return; }
+              record.options = opts; record.correctIndex = correctIndex;
+            }
+            try {
+              const path = isEdit ? `questions/${q.subjectId}/${q.topicId}/${q.id}` : `questions/${subjectId}/${topicId}`;
+              if (isEdit) { await db.ref(path).set(record); Object.assign(q, record); }
+              else { const ref = db.ref(path).push(); await ref.set(record); ALL_Q.push({ id: ref.key, subjectId, topicId, ...record }); }
+              MCModal.close(overlay);
+              render();
+              MCModal.toast(isEdit ? 'Question updated.' : 'Question added.', 'success');
+            } catch (e) { MCModal.error('Could not save', 'Please check your connection and try again.'); }
+          }
+        }
+      ]
+    });
+
+    function renderOptions() {
+      const paper = document.getElementById('qPaper').value;
+      const optionsArea = document.getElementById('optionsArea');
+      document.getElementById('explainLabel').textContent = paper === '2' ? 'Model answer / marking guide' : 'Explanation';
+      if (paper === '2') { optionsArea.innerHTML = ''; return; }
+      const letters = ['A', 'B', 'C', 'D', 'E'];
+      const existingOpts = isEdit && q.options ? q.options : ['', '', '', ''];
+      optionsArea.innerHTML = `<label style="font-size:13px;font-weight:600;color:var(--ink-600);">Options — select the correct one</label>` +
+        letters.map((L, i) => `
+          <div class="flex items-center gap-8 mt-8">
+            <input type="radio" name="correctOpt" value="${i}" ${isEdit && q.correctIndex === i ? 'checked' : ''}>
+            <span class="text-sm" style="width:16px;">${L}</span>
+            <input type="text" class="optInput" placeholder="Option ${L}" value="${(existingOpts[i] || '').toString().replace(/"/g, '&quot;')}" style="flex:1;padding:8px 10px;border-radius:8px;border:1.5px solid var(--line);">
+          </div>
+        `).join('');
+    }
+
+    document.getElementById('qSubject').addEventListener('change', () => {
+      const sid = document.getElementById('qSubject').value;
+      const topicSel = document.getElementById('qTopic');
+      topicSel.innerHTML = '<option value="">— Select —</option>';
+      Object.entries(SUBJECTS[sid]?.topics || {}).forEach(([tid, t]) => topicSel.insertAdjacentHTML('beforeend', `<option value="${tid}">${t.name}</option>`));
+    });
+    if (isEdit) { document.getElementById('qSubject').dispatchEvent(new Event('change')); document.getElementById('qTopic').value = q.topicId; }
+    document.getElementById('qPaper').addEventListener('change', renderOptions);
+    renderOptions();
+  }
+
+  /* ---------- Excel bulk upload ---------- */
+  async function handleFile(file) {
+    if (!file) return;
+    try {
+      const data = await file.arrayBuffer();
+      const wb = XLSX.read(data);
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+      if (!rows.length) { MCModal.warn('Empty file', 'No rows were found in that file.'); return; }
+
+      const updates = {};
+      let success = 0; const skipped = [];
+      for (const [i, row] of rows.entries()) {
+        const subjName = String(row.Subject || '').trim();
+        const topicNameVal = String(row.Topic || '').trim();
+        const questionText = String(row.Question || '').trim();
+        if (!subjName || !topicNameVal || !questionText) { skipped.push(`Row ${i + 2}: missing subject/topic/question`); continue; }
+
+        let subjectId = Object.keys(SUBJECTS).find(id => SUBJECTS[id].name.toLowerCase() === subjName.toLowerCase());
+        if (!subjectId) { skipped.push(`Row ${i + 2}: subject "${subjName}" not found — add it first in Subjects & Notes`); continue; }
+
+        let topicId = Object.keys(SUBJECTS[subjectId].topics || {}).find(tid => SUBJECTS[subjectId].topics[tid].name.toLowerCase() === topicNameVal.toLowerCase());
+        if (!topicId) {
+          topicId = topicNameVal.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '-' + Date.now().toString(36).slice(-4);
+          const order = Object.keys(SUBJECTS[subjectId].topics || {}).length + 1;
+          updates[`subjects/${subjectId}/topics/${topicId}/name`] = topicNameVal;
+          updates[`subjects/${subjectId}/topics/${topicId}/order`] = order;
+          SUBJECTS[subjectId].topics = SUBJECTS[subjectId].topics || {};
+          SUBJECTS[subjectId].topics[topicId] = { name: topicNameVal, order };
+        }
+
+        const paper = String(row.Paper || '1').trim() === '2' ? '2' : '1';
+        const qid = `xl-${Date.now().toString(36)}-${i}`;
+        const record = {
+          text: questionText,
+          difficulty: ['easy', 'medium', 'hard'].includes(String(row.Difficulty || '').toLowerCase()) ? String(row.Difficulty).toLowerCase() : 'medium',
+          explanation: String(row.Explanation || '').trim(),
+          paper
+        };
+        if (paper === '1') {
+          const opts = ['OptionA', 'OptionB', 'OptionC', 'OptionD', 'OptionE'].map(k => String(row[k] || '').trim()).filter(Boolean);
+          const letter = String(row.CorrectAnswer || '').trim().toUpperCase();
+          const correctIndex = 'ABCDE'.indexOf(letter);
+          if (opts.length < 2 || correctIndex < 0 || correctIndex >= opts.length) { skipped.push(`Row ${i + 2}: invalid options or CorrectAnswer letter`); continue; }
+          record.options = opts; record.correctIndex = correctIndex;
+        }
+        updates[`questions/${subjectId}/${topicId}/${qid}`] = record;
+        success++;
+      }
+
+      if (success) await db.ref().update(updates);
+      await loadQuestions();
+      render();
+      MCModal.show({
+        type: skipped.length ? 'warn' : 'success',
+        title: 'Upload complete',
+        bodyHtml: `<p><b>${success}</b> question(s) added successfully.</p>${skipped.length ? `<p class="mt-8"><b>${skipped.length}</b> row(s) skipped:</p><ul style="font-size:12.5px;max-height:160px;overflow-y:auto;">${skipped.map(s => `<li>${s}</li>`).join('')}</ul>` : ''}`
+      });
+    } catch (e) {
+      MCModal.error('Could not read that file', 'Please make sure it matches the sample template format.');
+    } finally {
+      document.getElementById('fileInput').value = '';
+    }
+  }
+
+  init();
+</script>
+</body>
+</html>

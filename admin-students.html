@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Students — MathCloud Admin</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/admin-common.js"></script>
+<script src="js/layout.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  mcRequireAdmin((user) => {
+    mcRenderShell({ role: 'admin', active: 'students', title: 'Students', subtitle: 'Create accounts, assign subjects &amp; topics', userName: user.email });
+    mcWireAdminLogout();
+    init();
+  });
+</script>
+
+<div id="mcMount"></div>
+<template id="tplContent">
+  <div class="flex items-center justify-between gap-16 mt-8" style="flex-wrap:wrap;margin-bottom:16px;">
+    <div class="filter-bar" style="margin:0;flex:1;">
+      <input type="search" id="fSearch" placeholder="Search name or email…">
+      <select id="fSubject"><option value="">All subjects</option></select>
+      <select id="fStatus"><option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option></select>
+      <select id="fDevice"><option value="">All devices</option><option value="on">Device active</option><option value="off">No device</option></select>
+      <span class="filter-count" id="fCount"></span>
+    </div>
+    <button class="btn btn-primary" id="addBtn">+ Add student</button>
+  </div>
+  <div class="table-wrap"><table class="data-table">
+    <thead><tr><th>Student</th><th>Assigned</th><th>Status</th><th>Device</th><th>Last login</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+</template>
+
+<script>
+  document.getElementById('mcPageContent').innerHTML = document.getElementById('tplContent').innerHTML;
+  let STUDENTS = [], SUBJECTS = [];
+
+  async function init() {
+    const [sSnap, subjSnap] = await Promise.all([db.ref('students').once('value'), db.ref('subjects').once('value')]);
+    STUDENTS = Object.entries(sSnap.val() || {}).map(([id, s]) => ({ id, ...s }));
+    SUBJECTS = Object.entries(subjSnap.val() || {}).map(([id, s]) => ({ id, ...s }));
+    const fSubject = document.getElementById('fSubject');
+    SUBJECTS.forEach(s => fSubject.insertAdjacentHTML('beforeend', `<option value="${s.id}">${s.name}</option>`));
+    render();
+    document.getElementById('addBtn').addEventListener('click', () => openStudentModal());
+    ['fSearch', 'fSubject', 'fStatus', 'fDevice'].forEach(id => document.getElementById(id).addEventListener('input', render));
+  }
+
+  function render() {
+    const search = document.getElementById('fSearch').value.toLowerCase();
+    const subj = document.getElementById('fSubject').value;
+    const status = document.getElementById('fStatus').value;
+    const device = document.getElementById('fDevice').value;
+    let list = STUDENTS.filter(s =>
+      (!search || (s.name || '').toLowerCase().includes(search) || (s.email || '').toLowerCase().includes(search)) &&
+      (!subj || (s.assignedSubjects && s.assignedSubjects[subj])) &&
+      (!status || (status === 'active' ? s.status !== 'suspended' : s.status === 'suspended')) &&
+      (!device || (device === 'on' ? !!s.deviceId : !s.deviceId))
+    );
+    document.getElementById('fCount').textContent = `${list.length} student${list.length === 1 ? '' : 's'}`;
+    document.getElementById('rows').innerHTML = list.length ? list.map(s => {
+      const initials = (s.name || '?').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
+      const assignedCount = Object.keys(s.assignedSubjects || {}).length;
+      return `
+      <tr>
+        <td><div class="flex items-center gap-12"><span class="avatar-sm">${initials}</span><div><b>${s.name || 'Unnamed'}</b><div class="text-sm text-muted">${s.email}</div></div></div></td>
+        <td>${assignedCount} subject${assignedCount === 1 ? '' : 's'}</td>
+        <td>${s.status === 'suspended' ? '<span class="badge badge-red">Suspended</span>' : '<span class="badge badge-green">Active</span>'}</td>
+        <td>${s.deviceId ? `<span class="device-dot on"></span>${s.deviceLabel || 'Device bound'}` : `<span class="device-dot off"></span>No device`}</td>
+        <td class="text-muted">${mcFmtDate(s.lastLoginAt)}</td>
+        <td>
+          <div class="flex gap-8">
+            <button class="btn btn-ghost btn-sm" data-edit="${s.id}">Assign</button>
+            <button class="btn btn-ghost btn-sm" data-suspend="${s.id}">${s.status === 'suspended' ? 'Unsuspend' : 'Suspend'}</button>
+            <button class="btn btn-danger btn-sm" data-delete="${s.id}">Delete</button>
+          </div>
+        </td>
+      </tr>`;
+    }).join('') : `<tr><td colspan="6"><div class="empty-state"><div class="e-ico">🎓</div><p>No students match these filters.</p></div></td></tr>`;
+
+    document.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => openStudentModal(STUDENTS.find(s => s.id === b.dataset.edit))));
+    document.querySelectorAll('[data-suspend]').forEach(b => b.addEventListener('click', () => toggleSuspend(b.dataset.suspend)));
+    document.querySelectorAll('[data-delete]').forEach(b => b.addEventListener('click', () => confirmDelete(b.dataset.delete)));
+  }
+
+  function toggleSuspend(id) {
+    const s = STUDENTS.find(x => x.id === id);
+    const next = s.status === 'suspended' ? 'active' : 'suspended';
+    db.ref(`students/${id}/status`).set(next).then(() => { s.status = next; render(); MCModal.toast(`Student ${next === 'suspended' ? 'suspended' : 'reactivated'}.`, 'success'); });
+  }
+
+  function confirmDelete(id) {
+    const s = STUDENTS.find(x => x.id === id);
+    MCModal.confirm(`Delete ${s.name || 'this student'}?`, 'This permanently removes their account, assignments and attempt history. This cannot be undone.', async () => {
+      await db.ref(`students/${id}`).remove();
+      await db.ref(`attempts/${id}`).remove();
+      STUDENTS = STUDENTS.filter(x => x.id !== id);
+      render();
+      MCModal.toast('Student deleted.', 'success');
+    }, { danger: true, yesLabel: 'Delete permanently' });
+  }
+
+  function openStudentModal(student = null) {
+    const isEdit = !!student;
+    const subjectChecks = SUBJECTS.map(s => {
+      const assigned = isEdit && student.assignedSubjects && student.assignedSubjects[s.id];
+      const topics = Object.entries(s.topics || {});
+      return `
+        <div class="card card-pad" style="margin-bottom:10px;">
+          <label class="flex items-center gap-8"><input type="checkbox" class="subj-check" data-subject="${s.id}" ${assigned ? 'checked' : ''}> <b>${s.name}</b></label>
+          ${topics.length ? `<div style="padding-left:26px;margin-top:8px;display:${assigned ? 'block' : 'none'};" class="topic-checks" data-for="${s.id}">
+            ${topics.map(([tid, t]) => `<label class="flex items-center gap-8" style="font-size:13px;margin-bottom:4px;"><input type="checkbox" class="topic-check" data-subject="${s.id}" data-topic="${tid}" ${assigned && assigned.topics && assigned.topics[tid] ? 'checked' : ''}> ${t.name}</label>`).join('')}
+          </div>` : `<div style="padding-left:26px;margin-top:6px;font-size:12px;" class="text-muted">No topics yet in this subject.</div>`}
+        </div>`;
+    }).join('');
+
+    const overlay = MCModal.show({
+      type: 'info', wide: true,
+      title: isEdit ? `Edit ${student.name}` : 'Add a new student',
+      dismissible: true,
+      bodyHtml: `
+        <div class="field"><label>Full name</label><input type="text" id="mName" value="${isEdit ? student.name || '' : ''}" ${isEdit ? 'readonly style="background:#f3f4f6;"' : ''}></div>
+        <div class="field"><label>Email</label><input type="email" id="mEmail" value="${isEdit ? student.email || '' : ''}" ${isEdit ? 'readonly style="background:#f3f4f6;"' : ''}></div>
+        ${isEdit ? '' : `<div class="field"><label>Temporary password</label><input type="text" id="mPass" placeholder="Student will use this to log in"></div>`}
+        <h4 class="mt-16">Assign subjects &amp; topics</h4>
+        <p class="text-sm text-muted">Tick a subject to assign it; tick individual topics within it to control exactly what the student sees.</p>
+        <div class="mt-16" style="max-height:340px;overflow-y:auto;">${subjectChecks || '<p class="text-muted">No subjects yet — add some in Subjects &amp; Notes first.</p>'}</div>
+      `,
+      actions: [
+        { label: 'Cancel' },
+        {
+          label: isEdit ? 'Save changes' : 'Create student', primary: true, closeOnClick: false,
+          onClick: async () => {
+            const name = document.getElementById('mName').value.trim();
+            const email = document.getElementById('mEmail').value.trim().toLowerCase();
+            if (!name || !email) { MCModal.warn('Missing details', 'Please enter a name and email.'); return; }
+            const assignedSubjects = {};
+            document.querySelectorAll('.subj-check:checked').forEach(chk => {
+              const sid = chk.dataset.subject;
+              const topics = {};
+              document.querySelectorAll(`.topic-check[data-subject="${sid}"]:checked`).forEach(t => { topics[t.dataset.topic] = true; });
+              assignedSubjects[sid] = { topics };
+            });
+            try {
+              if (isEdit) {
+                await db.ref(`students/${student.id}/assignedSubjects`).set(assignedSubjects);
+                Object.assign(student, { assignedSubjects });
+              } else {
+                const pass = document.getElementById('mPass').value;
+                if (!pass || pass.length < 4) { MCModal.warn('Weak password', 'Please set a temporary password of at least 4 characters.'); return; }
+                const dupSnap = await db.ref('students').orderByChild('email').equalTo(email).once('value');
+                if (dupSnap.exists()) { MCModal.warn('Email already exists', 'A student with this email already exists.'); return; }
+                const passwordHash = await mcHash(pass);
+                const ref = db.ref('students').push();
+                const record = { name, email, passwordHash, assignedSubjects, status: 'active', createdAt: firebase.database.ServerValue.TIMESTAMP };
+                await ref.set(record);
+                STUDENTS.push({ id: ref.key, ...record });
+              }
+              MCModal.close(overlay);
+              render();
+              MCModal.toast(isEdit ? 'Assignments updated.' : 'Student created.', 'success');
+            } catch (e) {
+              MCModal.error('Could not save', 'Please check your connection and try again.');
+            }
+          }
+        }
+      ]
+    });
+
+    overlay.querySelectorAll('.subj-check').forEach(chk => {
+      chk.addEventListener('change', () => {
+        const box = overlay.querySelector(`.topic-checks[data-for="${chk.dataset.subject}"]`);
+        if (box) box.style.display = chk.checked ? 'block' : 'none';
+      });
+    });
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test in progress — MathCloud Tutorial</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+<script>
+  window.MathJax = { tex: { inlineMath: [['\\(', '\\)']], displayMath: [['\\[', '\\]']] }, svg: { fontCache: 'global' } };
+</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" defer></script>
+</head>
+<body>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/tts.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  const session = mcRequireStudentSession();
+</script>
+
+<div class="player-shell">
+  <div class="player-top">
+    <div class="p-title" id="pTitle">Loading test…<small id="pSub"></small></div>
+    <div class="flex items-center gap-16">
+      <span class="timer-pill" id="timerPill" style="display:none;">⏱ <span id="timerText">--:--</span></span>
+      <button class="btn btn-ghost btn-sm" style="border-color:rgba(255,255,255,.3);color:#fff;" id="exitBtn">Exit</button>
+    </div>
+  </div>
+
+  <div class="player-body">
+    <div class="q-main">
+      <div class="q-progress" id="qProgress"></div>
+      <div class="q-card" id="qCard">
+        <div class="skeleton" style="height:22px;width:70%;margin-bottom:16px;"></div>
+        <div class="skeleton" style="height:50px;width:100%;margin-bottom:10px;"></div>
+        <div class="skeleton" style="height:50px;width:100%;"></div>
+      </div>
+    </div>
+    <aside class="q-nav">
+      <div class="card card-pad">
+        <div class="flex items-center justify-between">
+          <b class="text-sm">Question Map</b>
+          <span class="text-sm text-muted" id="answeredCount">0/0</span>
+        </div>
+        <div class="q-nav-grid" id="navGrid"></div>
+        <button class="btn btn-primary btn-block mt-16" id="submitBtn">Submit test</button>
+        <div class="flex gap-8 mt-8" style="font-size:11px;color:var(--ink-400);flex-wrap:wrap;">
+          <span>⬛ Answered</span><span>🟧 Flagged</span>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+  let TEST = null;
+  let current = 0;
+  let timerInterval = null;
+  let secondsLeft = 0;
+  let attemptStartedAt = Date.now();
+
+  function init() {
+    const raw = sessionStorage.getItem('mc_active_test');
+    if (!raw) { window.location.href = 'student-dashboard.html'; return; }
+    TEST = JSON.parse(raw);
+    TEST.answers = TEST.answers || TEST.questions.map(() => ({ selected: null, essay: '', flagged: false, revealed: false }));
+
+    document.getElementById('pTitle').innerHTML = `${TEST.title}<small>${TEST.modeLabel}</small>`;
+    document.getElementById('pSub').textContent = TEST.modeLabel;
+
+    if (TEST.timedSeconds) {
+      secondsLeft = TEST.timedSeconds;
+      document.getElementById('timerPill').style.display = 'flex';
+      timerInterval = setInterval(tick, 1000);
+      updateTimerText();
+    }
+
+    buildNavGrid();
+    renderQuestion();
+  }
+
+  function tick() {
+    secondsLeft--;
+    updateTimerText();
+    if (secondsLeft <= 0) { clearInterval(timerInterval); finishTest(true); }
+  }
+  function updateTimerText() {
+    const m = Math.floor(secondsLeft / 60).toString().padStart(2, '0');
+    const s = (secondsLeft % 60).toString().padStart(2, '0');
+    document.getElementById('timerText').textContent = `${m}:${s}`;
+    const pill = document.getElementById('timerPill');
+    pill.classList.toggle('low', secondsLeft <= Math.min(120, TEST.timedSeconds * 0.15));
+  }
+
+  function buildNavGrid() {
+    const grid = document.getElementById('navGrid');
+    grid.innerHTML = TEST.questions.map((q, i) => `<button class="q-nav-item" data-i="${i}">${i + 1}</button>`).join('');
+    grid.querySelectorAll('.q-nav-item').forEach(btn => btn.addEventListener('click', () => { current = +btn.dataset.i; renderQuestion(); }));
+    refreshNav();
+  }
+  function refreshNav() {
+    document.querySelectorAll('.q-nav-item').forEach((btn, i) => {
+      const a = TEST.answers[i];
+      btn.classList.toggle('current', i === current);
+      btn.classList.toggle('answered', a.selected !== null || (a.essay && a.essay.trim()));
+      btn.classList.toggle('flagged', a.flagged);
+    });
+    const answered = TEST.answers.filter(a => a.selected !== null || (a.essay && a.essay.trim())).length;
+    document.getElementById('answeredCount').textContent = `${answered}/${TEST.questions.length}`;
+  }
+
+  function renderQuestion() {
+    MCTts.stop();
+    const q = TEST.questions[current];
+    const ans = TEST.answers[current];
+    document.getElementById('qProgress').textContent =
+      `Question ${current + 1} of ${TEST.questions.length}${q.subjectName ? ' · ' + q.subjectName : ''}${q.topicName ? ' · ' + q.topicName : ''}`;
+
+    const isEssay = q.paper === '2';
+    const card = document.getElementById('qCard');
+
+    let optionsHtml = '';
+    if (!isEssay) {
+      const letters = ['A', 'B', 'C', 'D', 'E'];
+      optionsHtml = q.options.map((opt, i) => {
+        let cls = 'q-option';
+        if (TEST.showExplanationImmediately && ans.revealed) {
+          if (i === q.correctIndex) cls += ' correct';
+          else if (i === ans.selected) cls += ' incorrect';
+        } else if (ans.selected === i) cls += ' selected';
+        return `<div class="${cls}" data-i="${i}"><span class="opt-letter">${letters[i]}</span><span>${opt}</span></div>`;
+      }).join('');
+    }
+
+    card.innerHTML = `
+      <div class="flex items-center justify-between gap-12" style="flex-wrap:wrap;">
+        <div class="flex gap-8">
+          ${q.difficulty ? `<span class="badge badge-navy">${q.difficulty}</span>` : ''}
+          ${isEssay ? '<span class="badge badge-amber">Theory / self-marked</span>' : '<span class="badge badge-teal">Objective</span>'}
+        </div>
+        <div class="flex gap-8">
+          <button class="tts-btn" id="qTtsBtn">🔊 Read aloud</button>
+          <button class="btn btn-ghost btn-sm" id="flagBtn">${ans.flagged ? '🟧 Flagged' : '🚩 Flag for review'}</button>
+        </div>
+      </div>
+      <div class="q-text mt-16">${q.text}</div>
+      ${isEssay
+        ? `<div class="q-essay">
+             <textarea placeholder="Write your answer here…" id="essayInput">${ans.essay || ''}</textarea>
+             <button class="btn btn-ghost btn-sm mt-8" id="revealBtn">${ans.revealed ? 'Hide' : 'Show'} marking guide</button>
+             ${ans.revealed ? `<div class="q-explain mt-16"><b>Marking guide / model answer:</b><br>${q.explanation || 'No marking guide provided for this question yet.'}</div>` : ''}
+           </div>`
+        : `<div>${optionsHtml}</div>`
+      }
+      ${(!isEssay && TEST.showExplanationImmediately && ans.revealed) ? `<div class="q-explain"><b>Explanation:</b><br>${q.explanation || 'No explanation provided.'}</div>` : ''}
+      <div class="q-actions">
+        <button class="btn btn-ghost" id="prevBtn" ${current === 0 ? 'disabled' : ''}>&larr; Previous</button>
+        ${current === TEST.questions.length - 1
+          ? `<button class="btn btn-primary" id="nextSubmitBtn">Review &amp; Submit</button>`
+          : `<button class="btn btn-primary" id="nextBtn">Next &rarr;</button>`}
+      </div>
+    `;
+
+    if (window.MathJax?.typesetPromise) MathJax.typesetPromise([card]);
+
+    if (!isEssay) {
+      card.querySelectorAll('.q-option').forEach(opt => {
+        opt.addEventListener('click', () => {
+          if (TEST.showExplanationImmediately && ans.revealed) return;
+          ans.selected = +opt.dataset.i;
+          if (TEST.showExplanationImmediately) ans.revealed = true;
+          renderQuestion(); refreshNav();
+        });
+      });
+    } else {
+      document.getElementById('essayInput').addEventListener('input', (e) => { ans.essay = e.target.value; refreshNav(); });
+      document.getElementById('revealBtn').addEventListener('click', () => { ans.revealed = !ans.revealed; renderQuestion(); });
+    }
+
+    document.getElementById('flagBtn').addEventListener('click', () => { ans.flagged = !ans.flagged; renderQuestion(); refreshNav(); });
+    document.getElementById('qTtsBtn').addEventListener('click', (e) => MCTts.toggle(q.text, e.currentTarget));
+    document.getElementById('prevBtn')?.addEventListener('click', () => { current--; renderQuestion(); });
+    document.getElementById('nextBtn')?.addEventListener('click', () => { current++; renderQuestion(); });
+    document.getElementById('nextSubmitBtn')?.addEventListener('click', confirmSubmit);
+    refreshNav();
+  }
+
+  function confirmSubmit() {
+    const unanswered = TEST.answers.filter(a => a.selected === null && !(a.essay && a.essay.trim())).length;
+    MCModal.confirm(
+      'Submit this test?',
+      unanswered ? `You have ${unanswered} unanswered question(s). Once submitted, you cannot change your answers.` : 'Once submitted, you cannot change your answers.',
+      () => finishTest(false),
+      { yesLabel: 'Submit now' }
+    );
+  }
+  document.getElementById('submitBtn').addEventListener('click', confirmSubmit);
+  document.getElementById('exitBtn').addEventListener('click', () => {
+    MCModal.confirm('Exit this test?', 'Your progress in this attempt will not be saved.', () => { sessionStorage.removeItem('mc_active_test'); window.location.href = 'student-dashboard.html'; }, { danger: true, yesLabel: 'Exit without saving' });
+  });
+
+  async function finishTest(timeUp) {
+    clearInterval(timerInterval); MCTts.stop();
+    const objective = TEST.questions.map((q, i) => ({ q, a: TEST.answers[i] })).filter(x => x.q.paper !== '2');
+    const correct = objective.filter(x => x.a.selected === x.q.correctIndex).length;
+    const scorePct = objective.length ? Math.round((correct / objective.length) * 100) : null;
+    const essayCount = TEST.questions.filter(q => q.paper === '2').length;
+
+    const attemptRef = db.ref(`attempts/${session.studentId}`).push();
+    const record = {
+      mode: TEST.mode,
+      title: TEST.title,
+      subjectIds: [...new Set(TEST.questions.map(q => q.subjectId))],
+      subjectId: TEST.questions[0]?.subjectId || null,
+      topicId: TEST.questions.length === 1 || new Set(TEST.questions.map(q => q.topicId)).size === 1 ? TEST.questions[0].topicId : null,
+      scorePct, correct, total: objective.length, essayCount,
+      startedAt: attemptStartedAt, endedAt: Date.now(),
+      timeUp: !!timeUp,
+      questions: TEST.questions.map((q, i) => ({
+        subjectName: q.subjectName, topicName: q.topicName, text: q.text, options: q.options || null,
+        correctIndex: q.correctIndex ?? null, explanation: q.explanation || '', paper: q.paper,
+        selected: TEST.answers[i].selected, essay: TEST.answers[i].essay || null, flagged: TEST.answers[i].flagged
+      }))
+    };
+    try { await attemptRef.set(record); } catch (e) { /* fall through to still show local results */ }
+    sessionStorage.setItem('mc_last_result', JSON.stringify({ ...record, id: attemptRef.key }));
+    sessionStorage.removeItem('mc_active_test');
+    window.location.href = `results.html?id=${attemptRef.key}`;
+  }
+
+  init();
+</script>
+</body>
+</html>

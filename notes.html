@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Topic Notes — MathCloud Tutorial</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+<script>
+  window.MathJax = { tex: { inlineMath: [['\\(', '\\)']], displayMath: [['\\[', '\\]']] }, svg: { fontCache: 'global' } };
+</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" defer></script>
+</head>
+<body>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/tts.js"></script>
+<script src="js/testbuilder.js"></script>
+<script src="js/layout.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  const session = mcRequireStudentSession();
+  const params = new URLSearchParams(location.search);
+  const subjectId = params.get('subject'), topicId = params.get('topic');
+</script>
+<script>
+  mcRenderShell({ role: 'student', active: 'home', title: 'Loading notes…', userName: session?.name || '' });
+  mcGuardActiveDevice(session.studentId, () => { MCModal.deviceLocked(); setTimeout(() => { MCSession.clear(); location.href = 'index.html'; }, 3500); });
+  document.getElementById('mcLogoutBtn').addEventListener('click', async () => { await mcStudentLogout(session.studentId); location.href = 'index.html'; });
+</script>
+
+<div id="mcMount"></div>
+<template id="tplContent">
+  <a id="backLink" href="#" class="text-sm text-muted" style="text-decoration:none;">&larr; Back to topics</a>
+  <div class="card card-pad mt-16" style="max-width:820px;">
+    <div class="flex items-center justify-between gap-12" style="flex-wrap:wrap;">
+      <span class="badge badge-teal" id="topicOrderBadge"></span>
+      <button class="tts-btn" id="ttsBtn">🔊 Read aloud</button>
+    </div>
+    <h2 class="mt-16" id="topicTitle"></h2>
+    <div class="notes-content mt-16" id="notesBody">
+      <div class="skeleton" style="height:18px;width:60%;margin-bottom:12px;"></div>
+      <div class="skeleton" style="height:18px;width:90%;margin-bottom:12px;"></div>
+      <div class="skeleton" style="height:18px;width:80%;"></div>
+    </div>
+    <div class="flex gap-12 mt-32" style="flex-wrap:wrap;">
+      <button class="btn btn-accent" id="practiceLink">✏️ Practice this topic</button>
+      <a class="btn btn-ghost" href="student-dashboard.html">Back to subjects</a>
+    </div>
+  </div>
+</template>
+
+<script>
+  const mount = document.getElementById('mcPageContent');
+  mount.innerHTML = document.getElementById('tplContent').innerHTML;
+  document.getElementById('backLink').href = `subject.html?id=${subjectId}`;
+  let SUBJECT_NAME = '';
+
+  async function load() {
+    const [snap, subjSnap] = await Promise.all([
+      db.ref(`subjects/${subjectId}/topics/${topicId}`).once('value'),
+      db.ref(`subjects/${subjectId}/name`).once('value')
+    ]);
+    const topic = snap.val();
+    SUBJECT_NAME = subjSnap.val() || '';
+    if (!topic) { document.getElementById('notesBody').innerHTML = '<p>These notes are not available yet.</p>'; return; }
+    document.getElementById('practiceLink').addEventListener('click', () => mcStartPractice(subjectId, topicId, SUBJECT_NAME, topic.name));
+    document.querySelector('.topbar h1').textContent = topic.name;
+    document.getElementById('topicTitle').textContent = topic.name;
+    document.getElementById('topicOrderBadge').textContent = `Topic ${topic.order || ''}`.trim();
+    document.getElementById('notesBody').innerHTML = topic.notes || '<p><em>No written notes yet for this topic — try the practice questions, or ask your tutor.</em></p>';
+    if (window.MathJax?.typesetPromise) MathJax.typesetPromise([document.getElementById('notesBody')]);
+    else window.addEventListener('load', () => MathJax.typesetPromise?.([document.getElementById('notesBody')]));
+  }
+  document.getElementById('ttsBtn').addEventListener('click', (e) => {
+    MCTts.toggle(document.getElementById('notesBody').innerHTML, e.currentTarget);
+  });
+
+  load().catch(() => MCModal.error('Could not load notes', 'Please refresh the page.'));
+</script>
+</body>
+</html>

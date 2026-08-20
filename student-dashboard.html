@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Subjects — MathCloud Tutorial</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/layout.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  const session = mcRequireStudentSession();
+</script>
+
+<script>
+  mcRenderShell({ role: 'student', active: 'home', title: `${mcGreeting()}, ${session?.name?.split(' ')[0] || 'there'} 👋`, subtitle: mcDateLine(), userName: session?.name || '' });
+  mcGuardActiveDevice(session.studentId, () => {
+    MCModal.deviceLocked();
+    setTimeout(() => { MCSession.clear(); window.location.href = 'index.html'; }, 3500);
+  });
+
+  document.getElementById('mcLogoutBtn').addEventListener('click', async () => {
+    await mcStudentLogout(session.studentId);
+    window.location.href = 'index.html';
+  });
+</script>
+
+<div id="mcMount"></div>
+
+<template id="tplContent">
+  <div class="card card-pad mt-16" style="margin-bottom:22px;background:linear-gradient(120deg,var(--navy-900),var(--navy-800));color:#fff;border:none;">
+    <div class="flex items-center justify-between gap-16" style="flex-wrap:wrap;">
+      <div>
+        <div class="badge badge-teal" style="background:rgba(255,255,255,.15);color:#fff;">Overall readiness</div>
+        <h2 style="margin-top:10px;color:#fff;" id="readinessHeadline">Loading your progress…</h2>
+        <p style="color:rgba(255,255,255,.7);max-width:480px;" id="readinessSub">Take the diagnostic check to get a personalised starting point across all your assigned subjects.</p>
+        <div class="flex gap-12 mt-16" style="flex-wrap:wrap;">
+          <a href="diagnostic.html" class="btn btn-accent">🩺 Start Diagnostic Check</a>
+          <a href="mock-exams.html" class="btn btn-ghost" style="border-color:rgba(255,255,255,.3);color:#fff;">📝 Mock Exams</a>
+        </div>
+      </div>
+      <div class="focus-ring" id="readinessRing" style="--ring-size:120px;--ring-color:var(--teal-400);flex:0 0 auto;">
+        <div class="ring-label"><b id="readinessPct">–</b><small>READY</small></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="filter-bar">
+    <input type="search" id="fSearch" placeholder="Search your subjects…">
+    <select id="fGroup"><option value="">All categories</option></select>
+    <select id="fSort">
+      <option value="name">Sort: A–Z</option>
+      <option value="progress-desc">Sort: Most progress</option>
+      <option value="progress-asc">Sort: Least progress</option>
+    </select>
+    <span class="filter-count" id="fCount"></span>
+  </div>
+
+  <div class="grid grid-auto" id="subjectsGrid"></div>
+</template>
+
+<script>
+  const mount = document.getElementById('mcPageContent');
+  mount.innerHTML = document.getElementById('tplContent').innerHTML;
+
+  let ALL_SUBJECTS = [];
+  let ASSIGNED = {};
+  let PROGRESS = {}; // subjectId -> {done, total}
+
+  async function loadDashboard() {
+    const [subjSnap, studentSnap] = await Promise.all([
+      db.ref('subjects').once('value'),
+      db.ref(`students/${session.studentId}`).once('value')
+    ]);
+    const subjectsObj = subjSnap.val() || {};
+    ASSIGNED = (studentSnap.val() || {}).assignedSubjects || {};
+    ALL_SUBJECTS = Object.entries(subjectsObj)
+      .filter(([id]) => ASSIGNED[id])
+      .map(([id, s]) => ({ id, ...s }));
+
+    // Populate group filter
+    const groups = [...new Set(ALL_SUBJECTS.map(s => s.group).filter(Boolean))];
+    const fGroup = document.getElementById('fGroup');
+    groups.forEach(g => fGroup.insertAdjacentHTML('beforeend', `<option value="${g}">${g}</option>`));
+
+    // Progress per subject: count attempted topics vs assigned topics
+    for (const s of ALL_SUBJECTS) {
+      const assignedTopics = Object.keys(ASSIGNED[s.id]?.topics || {});
+      const attemptsSnap = await db.ref(`attempts/${session.studentId}`).orderByChild('subjectId').equalTo(s.id).once('value');
+      const attemptedTopicIds = new Set();
+      attemptsSnap.forEach(a => { if (a.val().topicId) attemptedTopicIds.add(a.val().topicId); });
+      const total = assignedTopics.length || 1;
+      const done = assignedTopics.filter(t => attemptedTopicIds.has(t)).length;
+      PROGRESS[s.id] = { done, total: assignedTopics.length };
+    }
+
+    renderReadiness();
+    renderGrid();
+  }
+
+  function renderReadiness() {
+    const totals = Object.values(PROGRESS).reduce((acc, p) => { acc.done += p.done; acc.total += p.total; return acc; }, { done: 0, total: 0 });
+    const pct = totals.total ? Math.round((totals.done / totals.total) * 100) : 0;
+    document.getElementById('readinessRing').style.setProperty('--ring-pct', pct);
+    document.getElementById('readinessPct').textContent = pct + '%';
+    document.getElementById('readinessHeadline').textContent =
+      totals.total === 0 ? 'No subjects assigned yet' : pct < 30 ? 'Let\u2019s get started' : pct < 70 ? 'Good momentum — keep going' : 'You\u2019re exam-ready';
+    document.getElementById('readinessSub').textContent = totals.total === 0
+      ? 'Ask your administrator to assign subjects and topics to your account.'
+      : `You've covered ${totals.done} of ${totals.total} assigned topics across ${ALL_SUBJECTS.length} subject(s).`;
+  }
+
+  function renderGrid() {
+    const search = document.getElementById('fSearch').value.trim().toLowerCase();
+    const group = document.getElementById('fGroup').value;
+    const sort = document.getElementById('fSort').value;
+
+    let list = ALL_SUBJECTS.filter(s =>
+      (!search || s.name.toLowerCase().includes(search)) && (!group || s.group === group)
+    );
+    list = list.map(s => ({ ...s, pct: PROGRESS[s.id]?.total ? Math.round((PROGRESS[s.id].done / PROGRESS[s.id].total) * 100) : 0 }));
+    if (sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
+    if (sort === 'progress-desc') list.sort((a, b) => b.pct - a.pct);
+    if (sort === 'progress-asc') list.sort((a, b) => a.pct - b.pct);
+
+    document.getElementById('fCount').textContent = `${list.length} subject${list.length === 1 ? '' : 's'}`;
+    const grid = document.getElementById('subjectsGrid');
+
+    if (!list.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><div class="e-ico">📭</div><p>No subjects match here yet.</p></div>`;
+      return;
+    }
+
+    grid.innerHTML = list.map(s => `
+      <div class="subject-card" onclick="location.href='subject.html?id=${s.id}'">
+        <div class="s-icon">${s.icon || '📘'}</div>
+        <h4>${s.name}</h4>
+        <div class="s-meta">${s.group || 'General'} · ${PROGRESS[s.id]?.total || 0} topic(s) assigned</div>
+        <div class="s-progress"><i style="width:${s.pct}%"></i></div>
+        <div class="text-sm text-muted mt-8">${s.pct}% complete</div>
+      </div>
+    `).join('');
+  }
+
+  document.getElementById('fSearch').addEventListener('input', renderGrid);
+  document.getElementById('fGroup').addEventListener('change', renderGrid);
+  document.getElementById('fSort').addEventListener('change', renderGrid);
+
+  loadDashboard().catch(() => MCModal.error('Could not load your subjects', 'Please refresh the page. If this keeps happening, contact MathCloud Tutorial.', { contact: true }));
+</script>
+</body>
+</html>

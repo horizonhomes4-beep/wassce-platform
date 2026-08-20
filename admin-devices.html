@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Devices — MathCloud Admin</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/admin-common.js"></script>
+<script src="js/layout.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  mcRequireAdmin((user) => {
+    mcRenderShell({ role: 'admin', active: 'devices', title: 'Devices', subtitle: 'One active device per student — release to allow a switch', userName: user.email });
+    mcWireAdminLogout();
+    init();
+  });
+</script>
+<div id="mcMount"></div>
+<template id="tplContent">
+  <div class="filter-bar">
+    <input type="search" id="fSearch" placeholder="Search name or email…">
+    <select id="fStatus"><option value="">All</option><option value="on">Device bound</option><option value="off">No device</option></select>
+    <select id="fSort"><option value="recent">Most recent login</option><option value="name">Name A–Z</option></select>
+    <span class="filter-count" id="fCount"></span>
+  </div>
+  <div class="table-wrap"><table class="data-table">
+    <thead><tr><th>Student</th><th>Device</th><th>Bound since</th><th>Last login</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+</template>
+<script>
+  document.getElementById('mcPageContent').innerHTML = document.getElementById('tplContent').innerHTML;
+  let STUDENTS = [];
+
+  async function init() {
+    const snap = await db.ref('students').once('value');
+    STUDENTS = Object.entries(snap.val() || {}).map(([id, s]) => ({ id, ...s }));
+    render();
+    ['fSearch', 'fStatus', 'fSort'].forEach(id => document.getElementById(id).addEventListener('input', render));
+  }
+
+  function render() {
+    const search = document.getElementById('fSearch').value.toLowerCase();
+    const status = document.getElementById('fStatus').value;
+    const sort = document.getElementById('fSort').value;
+    let list = STUDENTS.filter(s =>
+      (!search || (s.name || '').toLowerCase().includes(search) || (s.email || '').toLowerCase().includes(search)) &&
+      (!status || (status === 'on' ? !!s.deviceId : !s.deviceId))
+    );
+    list = sort === 'name' ? [...list].sort((a, b) => (a.name || '').localeCompare(b.name || '')) : [...list].sort((a, b) => (b.lastLoginAt || 0) - (a.lastLoginAt || 0));
+    document.getElementById('fCount').textContent = `${list.length} student${list.length === 1 ? '' : 's'}`;
+
+    document.getElementById('rows').innerHTML = list.length ? list.map(s => `
+      <tr>
+        <td><b>${s.name || 'Unnamed'}</b><div class="text-sm text-muted">${s.email}</div></td>
+        <td>${s.deviceId ? `<span class="device-dot on"></span>${s.deviceLabel || 'Unknown device'}` : `<span class="device-dot off"></span><span class="text-muted">No device bound</span>`}</td>
+        <td class="text-muted">${mcFmtDate(s.deviceLoginAt)}</td>
+        <td class="text-muted">${mcFmtDate(s.lastLoginAt)}</td>
+        <td>${s.deviceId ? `<button class="btn btn-danger btn-sm" data-release="${s.id}">Release device</button>` : '<span class="text-sm text-muted">—</span>'}</td>
+      </tr>
+    `).join('') : `<tr><td colspan="5"><div class="empty-state"><div class="e-ico">📱</div><p>No students match these filters.</p></div></td></tr>`;
+
+    document.querySelectorAll('[data-release]').forEach(b => b.addEventListener('click', () => release(b.dataset.release)));
+  }
+
+  function release(id) {
+    const s = STUDENTS.find(x => x.id === id);
+    MCModal.confirm(`Release ${s.name || 'this student'}'s device?`, 'They will be signed out immediately and can log in fresh on a new device.', async () => {
+      await db.ref(`students/${id}`).update({ deviceId: null, deviceLabel: null, deviceLoginAt: null });
+      s.deviceId = null; s.deviceLabel = null; s.deviceLoginAt = null;
+      render();
+      MCModal.toast('Device released.', 'success');
+    }, { yesLabel: 'Release device' });
+  }
+
+  init();
+</script>
+</body>
+</html>

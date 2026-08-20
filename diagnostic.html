@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagnostic Check — MathCloud Tutorial</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/testbuilder.js"></script>
+<script src="js/layout.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  const session = mcRequireStudentSession();
+  mcRenderShell({ role: 'student', active: 'diagnostic', title: 'Diagnostic Check', subtitle: 'A quick spread of questions across all your assigned subjects', userName: session?.name || '' });
+  mcGuardActiveDevice(session.studentId, () => { MCModal.deviceLocked(); setTimeout(() => { MCSession.clear(); location.href = 'index.html'; }, 3500); });
+  document.getElementById('mcLogoutBtn').addEventListener('click', async () => { await mcStudentLogout(session.studentId); location.href = 'index.html'; });
+</script>
+
+<div id="mcMount"></div>
+<template id="tplContent">
+  <div class="card card-pad" style="max-width:640px;">
+    <div class="s-icon" style="font-size:36px;">🩺</div>
+    <h2>How the Diagnostic Check works</h2>
+    <p class="text-muted">This isn't a full mock — it's a short, mixed set of questions sampled from every subject and topic assigned to you, used to find your current strengths and gaps before you start focused practice.</p>
+    <ul style="color:var(--ink-600);line-height:1.9;">
+      <li>Questions are objective (multiple choice), UCAT-style.</li>
+      <li>You won't see explanations until you finish, so it reflects your real level.</li>
+      <li>You'll get a generous time limit — there's no rush.</li>
+      <li>Results are saved and used to prioritise your practice.</li>
+    </ul>
+    <button class="btn btn-accent btn-block mt-16" id="startBtn">Start Diagnostic Check</button>
+  </div>
+</template>
+
+<script>
+  document.getElementById('mcPageContent').innerHTML = document.getElementById('tplContent').innerHTML;
+  document.getElementById('startBtn').addEventListener('click', async (e) => {
+    const btn = e.currentTarget; btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Preparing your questions…';
+    try {
+      const [studentSnap, subjectsSnap] = await Promise.all([
+        db.ref(`students/${session.studentId}`).once('value'),
+        db.ref('subjects').once('value')
+      ]);
+      const assigned = (studentSnap.val() || {}).assignedSubjects || {};
+      const subjectsMeta = subjectsSnap.val() || {};
+      await mcStartDiagnostic(session.studentId, assigned, subjectsMeta);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Start Diagnostic Check';
+    }
+  });
+</script>
+</body>
+</html>

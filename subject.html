@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Topics — MathCloud Tutorial</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/testbuilder.js"></script>
+<script src="js/layout.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  const session = mcRequireStudentSession();
+  const subjectId = new URLSearchParams(location.search).get('id');
+  if (!subjectId) window.location.href = 'student-dashboard.html';
+</script>
+
+<script>
+  mcRenderShell({ role: 'student', active: 'home', title: 'Loading…', subtitle: '', userName: session?.name || '' });
+  mcGuardActiveDevice(session.studentId, () => { MCModal.deviceLocked(); setTimeout(() => { MCSession.clear(); location.href = 'index.html'; }, 3500); });
+  document.getElementById('mcLogoutBtn').addEventListener('click', async () => { await mcStudentLogout(session.studentId); location.href = 'index.html'; });
+</script>
+
+<div id="mcMount"></div>
+<template id="tplContent">
+  <a href="student-dashboard.html" class="text-sm text-muted" style="text-decoration:none;">&larr; All subjects</a>
+
+  <div class="filter-bar mt-16">
+    <input type="search" id="fSearch" placeholder="Search topics…">
+    <select id="fStatus">
+      <option value="">All statuses</option>
+      <option value="not-started">Not started</option>
+      <option value="in-progress">In progress</option>
+      <option value="mastered">Mastered (≥70%)</option>
+    </select>
+    <select id="fSort">
+      <option value="order">Sort: Syllabus order</option>
+      <option value="az">Sort: A–Z</option>
+    </select>
+    <span class="filter-count" id="fCount"></span>
+  </div>
+
+  <div id="topicList"></div>
+</template>
+
+<script>
+  const mount = document.getElementById('mcPageContent');
+  mount.innerHTML = document.getElementById('tplContent').innerHTML;
+
+  let TOPICS = [];
+  let STATUS = {};
+  let CURRENT_SUBJECT_NAME = '';
+
+  async function load() {
+    const [subjSnap, studentSnap] = await Promise.all([
+      db.ref(`subjects/${subjectId}`).once('value'),
+      db.ref(`students/${session.studentId}`).once('value')
+    ]);
+    const subject = subjSnap.val();
+    if (!subject) { MCModal.error('Subject not found', 'This subject may have been removed.'); return; }
+    CURRENT_SUBJECT_NAME = subject.name;
+    document.querySelector('.topbar h1').textContent = `${subject.icon || ''} ${subject.name}`;
+    document.querySelector('.topbar-sub')?.remove();
+    document.querySelector('.topbar h1').insertAdjacentHTML('afterend', `<div class="topbar-sub">${subject.group || ''} · WASSCE syllabus</div>`);
+
+    const assignedTopicIds = Object.keys(((studentSnap.val() || {}).assignedSubjects || {})[subjectId]?.topics || {});
+    const topicsObj = subject.topics || {};
+    TOPICS = Object.entries(topicsObj).filter(([id]) => assignedTopicIds.includes(id)).map(([id, t]) => ({ id, ...t }));
+
+    for (const t of TOPICS) {
+      const attemptsSnap = await db.ref(`attempts/${session.studentId}`).orderByChild('topicId').equalTo(t.id).once('value');
+      let best = 0, attempts = 0;
+      attemptsSnap.forEach(a => { attempts++; const v = a.val(); if (v.subjectId === subjectId && v.scorePct > best) best = v.scorePct; });
+      STATUS[t.id] = attempts === 0 ? 'not-started' : best >= 70 ? 'mastered' : 'in-progress';
+      t._best = best; t._attempts = attempts;
+    }
+    render();
+  }
+
+  function statusBadge(s) {
+    if (s === 'mastered') return '<span class="badge badge-green">Mastered</span>';
+    if (s === 'in-progress') return '<span class="badge badge-amber">In progress</span>';
+    return '<span class="badge badge-navy">Not started</span>';
+  }
+
+  function render() {
+    const search = document.getElementById('fSearch').value.toLowerCase();
+    const statusFilter = document.getElementById('fStatus').value;
+    const sort = document.getElementById('fSort').value;
+    let list = TOPICS.filter(t => (!search || t.name.toLowerCase().includes(search)) && (!statusFilter || STATUS[t.id] === statusFilter));
+    list = sort === 'az' ? [...list].sort((a, b) => a.name.localeCompare(b.name)) : [...list].sort((a, b) => (a.order || 0) - (b.order || 0));
+    document.getElementById('fCount').textContent = `${list.length} topic${list.length === 1 ? '' : 's'}`;
+
+    const box = document.getElementById('topicList');
+    if (!list.length) { box.innerHTML = `<div class="empty-state"><div class="e-ico">📭</div><p>No topics assigned yet for this subject. Ask your administrator to assign some.</p></div>`; return; }
+
+    box.innerHTML = list.map((t, i) => `
+      <div class="topic-row">
+        <div class="t-num">${String(t.order || i + 1).padStart(2, '0')}</div>
+        <div class="t-info">
+          <h5>${t.name} ${statusBadge(STATUS[t.id])}</h5>
+          <div class="text-sm text-muted">${t._attempts ? `Best score: ${t._best}% over ${t._attempts} attempt(s)` : 'Not attempted yet'}</div>
+        </div>
+        <div class="t-actions">
+          <a class="btn btn-ghost btn-sm" href="notes.html?subject=${subjectId}&topic=${t.id}">📖 Read notes</a>
+          <button class="btn btn-accent btn-sm" data-practice-topic="${t.id}" data-practice-topic-name="${t.name}">✏️ Practice</button>
+        </div>
+      </div>
+    `).join('');
+
+    box.querySelectorAll('[data-practice-topic]').forEach(btn => {
+      btn.addEventListener('click', () => mcStartPractice(subjectId, btn.dataset.practiceTopic, CURRENT_SUBJECT_NAME, btn.dataset.practiceTopicName));
+    });
+  }
+
+  document.getElementById('fSearch').addEventListener('input', render);
+  document.getElementById('fStatus').addEventListener('change', render);
+  document.getElementById('fSort').addEventListener('change', render);
+
+  load().catch(() => MCModal.error('Could not load topics', 'Please refresh the page.'));
+</script>
+</body>
+</html>

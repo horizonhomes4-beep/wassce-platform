@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subjects &amp; Notes — MathCloud Admin</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+<link href="https://cdn.jsdelivr.net/npm/quill@2.0.2/dist/quill.snow.css" rel="stylesheet">
+<script>window.MathJax = { tex: { inlineMath: [['\\(', '\\)']], displayMath: [['\\[', '\\]']] }, svg: { fontCache: 'global' } };</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" defer></script>
+</head>
+<body>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/admin-common.js"></script>
+<script src="js/seed-data.js"></script>
+<script src="js/layout.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/quill@2.0.2/dist/quill.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  mcRequireAdmin((user) => {
+    mcRenderShell({ role: 'admin', active: 'content', title: 'Subjects & Notes', subtitle: 'Manage the WASSCE syllabus tree and topic notes', userName: user.email });
+    mcWireAdminLogout();
+    init();
+  });
+</script>
+
+<div id="mcMount"></div>
+<template id="tplContent">
+  <div class="grid" style="grid-template-columns:280px 1fr;gap:20px;align-items:start;">
+    <div class="card card-pad">
+      <div class="flex items-center justify-between">
+        <b class="text-sm">Subjects</b>
+        <button class="btn btn-ghost btn-sm" id="addSubjectBtn">+ Add</button>
+      </div>
+      <input type="search" id="subjSearch" placeholder="Search subjects…" style="margin:10px 0;width:100%;padding:8px 10px;border-radius:8px;border:1.5px solid var(--line);font-size:13px;">
+      <div id="subjectList" style="max-height:70vh;overflow-y:auto;"></div>
+    </div>
+
+    <div id="rightPane">
+      <div class="empty-state"><div class="e-ico">📚</div><p>Select a subject to manage its topics and notes.</p></div>
+    </div>
+  </div>
+</template>
+
+<script>
+  document.getElementById('mcPageContent').innerHTML = document.getElementById('tplContent').innerHTML;
+  let SUBJECTS = {};
+  let currentSubjectId = null;
+  let quill = null;
+
+  async function init() {
+    const snap = await db.ref('subjects').once('value');
+    SUBJECTS = snap.val() || {};
+    renderSubjectList();
+    document.getElementById('subjSearch').addEventListener('input', renderSubjectList);
+    document.getElementById('addSubjectBtn').addEventListener('click', openAddSubjectModal);
+  }
+
+  function renderSubjectList() {
+    const q = document.getElementById('subjSearch').value.toLowerCase();
+    const entries = Object.entries(SUBJECTS).filter(([, s]) => !q || s.name.toLowerCase().includes(q));
+    const box = document.getElementById('subjectList');
+    box.innerHTML = entries.length ? entries.map(([id, s]) => `
+      <button class="nav-item" style="color:var(--ink-900);${id === currentSubjectId ? 'background:rgba(0,180,166,.1);color:#00857b;' : ''}" data-subj="${id}">
+        <span class="n-ico">${s.icon || '📘'}</span>${s.name}
+        <span class="text-muted" style="margin-left:auto;font-size:11px;">${Object.keys(s.topics || {}).length}</span>
+      </button>
+    `).join('') : '<p class="text-sm text-muted">No subjects found.</p>';
+    box.querySelectorAll('[data-subj]').forEach(b => b.addEventListener('click', () => selectSubject(b.dataset.subj)));
+  }
+
+  function openAddSubjectModal() {
+    const existingIds = new Set(Object.keys(SUBJECTS));
+    const options = WASSCE_SUBJECTS.filter(s => !existingIds.has(s.id))
+      .map(s => `<option value="${s.id}">${s.icon} ${s.name} (${s.group})</option>`).join('');
+    const overlay = MCModal.show({
+      type: 'info', title: 'Add a subject',
+      bodyHtml: `
+        <div class="field"><label>Choose from the WASSCE subject list</label>
+          <select id="subjSelect"><option value="">— Select —</option>${options}</select>
+        </div>
+        <p class="text-sm text-muted">Not on the list? You can also add a custom subject:</p>
+        <div class="field"><label>Custom subject name</label><input type="text" id="customName" placeholder="e.g. Additional Mathematics"></div>
+      `,
+      actions: [
+        { label: 'Cancel' },
+        {
+          label: 'Add subject', primary: true, closeOnClick: false,
+          onClick: async () => {
+            const sel = document.getElementById('subjSelect').value;
+            const custom = document.getElementById('customName').value.trim();
+            let id, data;
+            if (sel) { const s = WASSCE_SUBJECTS.find(x => x.id === sel); id = s.id; data = { name: s.name, group: s.group, icon: s.icon }; }
+            else if (custom) { id = custom.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); data = { name: custom, group: 'Custom', icon: '📘' }; }
+            else { MCModal.warn('Choose a subject', 'Select from the list or enter a custom subject name.'); return; }
+            await db.ref(`subjects/${id}/name`).set(data.name);
+            await db.ref(`subjects/${id}/group`).set(data.group);
+            await db.ref(`subjects/${id}/icon`).set(data.icon);
+            SUBJECTS[id] = { ...(SUBJECTS[id] || {}), ...data };
+            MCModal.close(overlay);
+            renderSubjectList();
+            selectSubject(id);
+          }
+        }
+      ]
+    });
+  }
+
+  function selectSubject(id) {
+    currentSubjectId = id;
+    renderSubjectList();
+    renderRightPane();
+  }
+
+  function renderRightPane() {
+    const s = SUBJECTS[currentSubjectId];
+    const topics = Object.entries(s.topics || {}).sort((a, b) => (a[1].order || 0) - (b[1].order || 0));
+    document.getElementById('rightPane').innerHTML = `
+      <div class="flex items-center justify-between gap-16" style="flex-wrap:wrap;">
+        <h3>${s.icon || '📘'} ${s.name}</h3>
+        <button class="btn btn-primary btn-sm" id="addTopicBtn">+ Add topic</button>
+      </div>
+      <div id="topicEditArea" class="mt-16"></div>
+      <div id="topicsListArea" class="mt-24"></div>
+    `;
+    document.getElementById('addTopicBtn').addEventListener('click', () => openTopicEditor());
+    document.getElementById('topicsListArea').innerHTML = topics.length ? topics.map(([tid, t]) => `
+      <div class="topic-row">
+        <div class="t-num">${t.order || ''}</div>
+        <div class="t-info"><h5>${t.name}</h5><div class="text-sm text-muted">${(t.notes || '').replace(/<[^>]+>/g, '').slice(0, 90) || 'No notes yet'}…</div></div>
+        <div class="t-actions">
+          <button class="btn btn-ghost btn-sm" data-edit-topic="${tid}">Edit</button>
+          <button class="btn btn-danger btn-sm" data-del-topic="${tid}">Delete</button>
+        </div>
+      </div>
+    `).join('') : '<div class="empty-state"><div class="e-ico">🗂️</div><p>No topics yet — add the first one.</p></div>';
+
+    document.querySelectorAll('[data-edit-topic]').forEach(b => b.addEventListener('click', () => openTopicEditor(b.dataset.editTopic)));
+    document.querySelectorAll('[data-del-topic]').forEach(b => b.addEventListener('click', () => deleteTopic(b.dataset.delTopic)));
+  }
+
+  function deleteTopic(tid) {
+    const s = SUBJECTS[currentSubjectId];
+    MCModal.confirm(`Delete "${s.topics[tid].name}"?`, 'This also removes every question filed under this topic. This cannot be undone.', async () => {
+      await db.ref(`subjects/${currentSubjectId}/topics/${tid}`).remove();
+      await db.ref(`questions/${currentSubjectId}/${tid}`).remove();
+      delete s.topics[tid];
+      renderRightPane();
+      MCModal.toast('Topic deleted.', 'success');
+    }, { danger: true, yesLabel: 'Delete topic' });
+  }
+
+  function openTopicEditor(tid = null) {
+    const s = SUBJECTS[currentSubjectId];
+    const isEdit = !!tid;
+    const t = isEdit ? s.topics[tid] : { name: '', order: Object.keys(s.topics || {}).length + 1, notes: '' };
+    const area = document.getElementById('topicEditArea');
+    area.innerHTML = `
+      <div class="card card-pad">
+        <h4>${isEdit ? 'Edit topic' : 'New topic'}</h4>
+        <div class="grid grid-2">
+          <div class="field"><label>Topic name</label><input type="text" id="topicName" value="${t.name || ''}"></div>
+          <div class="field"><label>Syllabus order</label><input type="number" id="topicOrder" value="${t.order || 1}" min="1"></div>
+        </div>
+        <div class="field">
+          <label>Notes &amp; explanation <span class="text-muted">(rich text — paste text or images, use \\( \\) for inline maths and \\[ \\] for equations)</span></label>
+          <div id="quillEditor" style="background:#fff;"></div>
+        </div>
+        <div class="flex gap-12 mt-16">
+          <button class="btn btn-primary" id="saveTopicBtn">${isEdit ? 'Save changes' : 'Add topic'}</button>
+          <button class="btn btn-ghost" id="cancelTopicBtn">Cancel</button>
+          ${isEdit ? `<a class="btn btn-ghost" href="admin-questions.html?subject=${currentSubjectId}&topic=${tid}" style="margin-left:auto;">Manage questions for this topic →</a>` : ''}
+        </div>
+      </div>
+    `;
+    quill = new Quill('#quillEditor', {
+      theme: 'snow',
+      modules: { toolbar: [[{ header: [2, 3, false] }], ['bold', 'italic', 'underline'], [{ list: 'ordered' }, { list: 'bullet' }], ['blockquote', 'link', 'image'], ['clean']] }
+    });
+    quill.root.innerHTML = t.notes || '';
+
+    // Custom image handler → embed as base64 so it lives fully inside the Realtime Database
+    quill.getModule('toolbar').addHandler('image', () => {
+      const input = document.createElement('input');
+      input.type = 'file'; input.accept = 'image/*';
+      input.onchange = () => {
+        const file = input.files[0];
+        if (!file) return;
+        if (file.size > 700 * 1024) { MCModal.warn('Image too large', 'Please use an image under 700KB — notes are stored directly in the database.'); return; }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const range = quill.getSelection(true);
+          quill.insertEmbed(range.index, 'image', reader.result);
+        };
+        reader.readAsDataURL(file);
+      };
+      input.click();
+    });
+
+    document.getElementById('cancelTopicBtn').addEventListener('click', () => { area.innerHTML = ''; });
+    document.getElementById('saveTopicBtn').addEventListener('click', async () => {
+      const name = document.getElementById('topicName').value.trim();
+      const order = parseInt(document.getElementById('topicOrder').value) || 1;
+      if (!name) { MCModal.warn('Missing name', 'Please enter a topic name.'); return; }
+      const notesHtml = quill.root.innerHTML;
+      const id = isEdit ? tid : (name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '-' + Date.now().toString(36).slice(-4));
+      try {
+        await db.ref(`subjects/${currentSubjectId}/topics/${id}`).set({ name, order, notes: notesHtml });
+        SUBJECTS[currentSubjectId].topics = SUBJECTS[currentSubjectId].topics || {};
+        SUBJECTS[currentSubjectId].topics[id] = { name, order, notes: notesHtml };
+        area.innerHTML = '';
+        renderRightPane();
+        renderSubjectList();
+        MCModal.toast(isEdit ? 'Topic updated.' : 'Topic added.', 'success');
+      } catch (e) {
+        MCModal.error('Could not save topic', 'Please check your connection and try again.');
+      }
+    });
+  }
+
+  init();
+</script>
+</body>
+</html>

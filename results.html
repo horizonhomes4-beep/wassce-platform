@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Results — MathCloud Tutorial</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+<script>window.MathJax = { tex: { inlineMath: [['\\(', '\\)']], displayMath: [['\\[', '\\]']] }, svg: { fontCache: 'global' } };</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" defer></script>
+</head>
+<body>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/layout.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  const session = mcRequireStudentSession();
+  const attemptId = new URLSearchParams(location.search).get('id');
+  mcRenderShell({ role: 'student', active: 'results', title: 'Your Results', userName: session?.name || '' });
+  mcGuardActiveDevice(session.studentId, () => { MCModal.deviceLocked(); setTimeout(() => { MCSession.clear(); location.href = 'index.html'; }, 3500); });
+  document.getElementById('mcLogoutBtn').addEventListener('click', async () => { await mcStudentLogout(session.studentId); location.href = 'index.html'; });
+</script>
+
+<div id="mcMount"></div>
+<template id="tplContent">
+  <div class="result-hero" id="heroBox"></div>
+  <div class="card card-pad" style="margin-bottom:22px;">
+    <h4>Breakdown by topic</h4>
+    <div class="result-breakdown mt-16" id="breakdownBox"></div>
+  </div>
+  <h4>Full review</h4>
+  <div id="reviewBox"></div>
+  <div class="flex gap-12 mt-24">
+    <a class="btn btn-primary" href="student-dashboard.html">Back to dashboard</a>
+    <a class="btn btn-ghost" href="results-history.html">View all results</a>
+  </div>
+</template>
+
+<script>
+  document.getElementById('mcPageContent').innerHTML = document.getElementById('tplContent').innerHTML;
+
+  async function load() {
+    let record = null;
+    const cached = sessionStorage.getItem('mc_last_result');
+    if (cached) { const c = JSON.parse(cached); if (c.id === attemptId) record = c; }
+    if (!record) {
+      const snap = await db.ref(`attempts/${session.studentId}/${attemptId}`).once('value');
+      record = snap.val();
+      if (record) record.id = attemptId;
+    }
+    if (!record) { document.getElementById('heroBox').innerHTML = '<p>This result could not be found.</p>'; return; }
+
+    const scoreKnown = record.scorePct !== null && record.scorePct !== undefined;
+    document.getElementById('heroBox').innerHTML = `
+      <div class="focus-ring" style="--ring-pct:${scoreKnown ? record.scorePct : 0};--ring-color:${scoreKnown && record.scorePct >= 50 ? 'var(--green-500)' : 'var(--amber-500)'};">
+        <div class="ring-label"><b>${scoreKnown ? record.scorePct + '%' : '—'}</b><small>SCORE</small></div>
+      </div>
+      <div>
+        <div class="badge badge-navy">${record.mode.toUpperCase()}</div>
+        <h2 class="mt-8">${record.title}</h2>
+        <p class="text-muted">${record.correct ?? 0} of ${record.total ?? 0} objective questions correct${record.essayCount ? ` · ${record.essayCount} theory question(s) for self-review` : ''}${record.timeUp ? ' · time expired' : ''}</p>
+      </div>
+    `;
+
+    // breakdown by subject/topic
+    const groups = {};
+    record.questions.forEach(q => {
+      const key = q.subjectName + (q.topicName ? ' · ' + q.topicName : '');
+      groups[key] = groups[key] || { correct: 0, total: 0 };
+      if (q.paper !== '2') { groups[key].total++; if (q.selected === q.correctIndex) groups[key].correct++; }
+    });
+    const bBox = document.getElementById('breakdownBox');
+    const entries = Object.entries(groups).filter(([, v]) => v.total > 0);
+    bBox.innerHTML = entries.length ? entries.map(([label, v]) => {
+      const pct = Math.round((v.correct / v.total) * 100);
+      return `<div class="result-row"><span style="min-width:200px;">${label}</span><div class="r-bar"><i style="width:${pct}%;background:${pct >= 50 ? 'var(--green-500)' : 'var(--amber-500)'}"></i></div><span style="font-family:var(--font-mono);">${pct}%</span></div>`;
+    }).join('') : '<p class="text-muted">No objective questions in this attempt.</p>';
+
+    // full review
+    const letters = ['A', 'B', 'C', 'D', 'E'];
+    document.getElementById('reviewBox').innerHTML = record.questions.map((q, i) => {
+      if (q.paper === '2') {
+        return `<div class="q-card mt-16">
+          <div class="badge badge-amber">Theory</div>
+          <div class="q-text mt-16">${i + 1}. ${q.text}</div>
+          <div class="q-explain"><b>Your answer:</b><br>${q.essay ? q.essay.replace(/</g, '&lt;') : '<em>Not answered</em>'}</div>
+          <div class="q-explain mt-8"><b>Marking guide:</b><br>${q.explanation || 'Not provided.'}</div>
+        </div>`;
+      }
+      const optsHtml = (q.options || []).map((opt, oi) => {
+        let cls = 'q-option';
+        if (oi === q.correctIndex) cls += ' correct'; else if (oi === q.selected) cls += ' incorrect';
+        return `<div class="${cls}"><span class="opt-letter">${letters[oi]}</span><span>${opt}</span></div>`;
+      }).join('');
+      return `<div class="q-card mt-16">
+        <div class="badge ${q.selected === q.correctIndex ? 'badge-green' : 'badge-red'}">${q.selected === q.correctIndex ? 'Correct' : q.selected === null ? 'Skipped' : 'Incorrect'}</div>
+        <div class="q-text mt-16">${i + 1}. ${q.text}</div>
+        ${optsHtml}
+        <div class="q-explain"><b>Explanation:</b><br>${q.explanation || 'Not provided.'}</div>
+      </div>`;
+    }).join('');
+
+    if (window.MathJax?.typesetPromise) MathJax.typesetPromise([document.getElementById('reviewBox')]);
+  }
+  load().catch(() => MCModal.error('Could not load this result', 'Please refresh the page.'));
+</script>
+</body>
+</html>

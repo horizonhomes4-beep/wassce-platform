@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>You're offline — MathCloud Tutorial</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<style>
+  body{background:var(--navy-950);}
+  .offline-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;}
+  .offline-card{max-width:420px;color:#fff;}
+  .offline-ring{width:96px;height:96px;border-radius:50%;background:rgba(255,255,255,.06);border:2px solid rgba(255,255,255,.15);
+    display:flex;align-items:center;justify-content:center;font-size:36px;margin:0 auto 24px;}
+  .offline-card h1{font-size:22px;margin-bottom:10px;}
+  .offline-card p{color:rgba(255,255,255,.65);font-size:14.5px;}
+  .pulse{animation:pulse 1.8s ease infinite;}
+  @keyframes pulse{0%,100%{opacity:1;}50%{opacity:.45;}}
+</style>
+</head>
+<body>
+  <div class="offline-wrap">
+    <div class="offline-card">
+      <div class="offline-ring pulse">📡</div>
+      <h1>You're offline</h1>
+      <p>MathCloud needs an internet connection to load your subjects, sync your progress, and keep your account secure. Please check your Wi-Fi or mobile data.</p>
+      <p style="margin-top:20px;"><span id="mcStatus">Waiting for a connection…</span></p>
+      <button class="btn btn-accent mt-16" onclick="location.reload()">Try again</button>
+      <p class="mt-24" style="font-size:12.5px;color:rgba(255,255,255,.45);">
+        Still stuck? WhatsApp MathCloud Tutorial on <a href="https://wa.me/2348102341648" style="color:var(--teal-400);">+234 810 234 1648</a>
+      </p>
+    </div>
+  </div>
+<script>
+  function check() {
+    const s = document.getElementById('mcStatus');
+    if (navigator.onLine) {
+      s.textContent = 'Connection restored — redirecting…';
+      setTimeout(() => { window.location.href = 'index.html'; }, 700);
+    }
+  }
+  window.addEventListener('online', check);
+  setInterval(check, 4000);
+</script>
+</body>
+</html>

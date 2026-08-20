@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MathCloud Tutorial — WASSCE Prep</title>
+<link rel="icon" href="assets/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<div class="auth-wrap">
+  <div class="auth-card">
+    <div class="auth-logo-row">
+      <img src="assets/logo.png" alt="MathCloud logo" onerror="this.style.display='none'">
+      <div class="brand-name">MathCloud Tutorial<small>WASSCE Diagnostic &amp; Prep Platform</small></div>
+    </div>
+    <div class="auth-greeting" id="mcGreetLine"></div>
+    <h2 style="margin-bottom:20px;">Sign in to continue</h2>
+
+    <div class="auth-tabs">
+      <button class="auth-tab active" data-tab="student">Student</button>
+      <button class="auth-tab" data-tab="admin">Admin</button>
+    </div>
+
+    <!-- Student login -->
+    <form id="studentForm">
+      <div class="field">
+        <label for="sEmail">Email address</label>
+        <input type="email" id="sEmail" autocomplete="username" required placeholder="you@example.com">
+      </div>
+      <div class="field">
+        <label for="sPass">Password</label>
+        <input type="password" id="sPass" autocomplete="current-password" required placeholder="••••••••">
+      </div>
+      <button type="submit" class="btn btn-accent btn-block" id="sSubmit">Sign in</button>
+    </form>
+
+    <!-- Admin login -->
+    <form id="adminForm" style="display:none;">
+      <div class="field">
+        <label for="aEmail">Admin email</label>
+        <input type="email" id="aEmail" autocomplete="username" required placeholder="admin@mathcloud.com">
+      </div>
+      <div class="field">
+        <label for="aPass">Password</label>
+        <input type="password" id="aPass" autocomplete="current-password" required placeholder="••••••••">
+      </div>
+      <button type="submit" class="btn btn-primary btn-block" id="aSubmit">Sign in to Admin Console</button>
+      <p class="field-hint text-center mt-16">Secured with Firebase Authentication.</p>
+    </form>
+
+    <div class="auth-foot">
+      Having trouble signing in? <a href="#" id="contactLink">Contact MathCloud Tutorial</a>
+    </div>
+  </div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+
+  document.getElementById('mcGreetLine').textContent = `${mcGreeting()} · ${mcDateLine()}`;
+
+  document.querySelectorAll('.auth-tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.auth-tab').forEach(t => t.classList.remove('active'));
+      tab.classList.add('active');
+      const isStudent = tab.dataset.tab === 'student';
+      document.getElementById('studentForm').style.display = isStudent ? 'block' : 'none';
+      document.getElementById('adminForm').style.display = isStudent ? 'none' : 'block';
+    });
+  });
+
+  document.getElementById('contactLink').addEventListener('click', (e) => {
+    e.preventDefault();
+    MCModal.show({ type: 'info', title: 'Contact MathCloud Tutorial', message: 'We\u2019re happy to help with logins, devices, or anything else:', contact: true });
+  });
+
+  // Already-logged-in students land straight on their dashboard
+  const existing = MCSession.get();
+  if (existing) window.location.href = 'student-dashboard.html';
+
+  document.getElementById('studentForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('sSubmit');
+    btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Signing in…';
+    try {
+      const result = await mcStudentLogin(document.getElementById('sEmail').value, document.getElementById('sPass').value);
+      if (result) window.location.href = 'student-dashboard.html';
+    } catch (err) {
+      MCModal.error('Something went wrong', 'We could not reach the server. Please check your connection and try again.');
+    } finally {
+      btn.disabled = false; btn.textContent = 'Sign in';
+    }
+  });
+
+  document.getElementById('adminForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('aSubmit');
+    btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Signing in…';
+    try {
+      await adminAuth.signInWithEmailAndPassword(document.getElementById('aEmail').value, document.getElementById('aPass').value);
+      window.location.href = 'admin-dashboard.html';
+    } catch (err) {
+      MCModal.error('Admin sign-in failed', 'Please check the admin email and password and try again.');
+    } finally {
+      btn.disabled = false; btn.textContent = 'Sign in to Admin Console';
+    }
+  });
+</script>
+</body>
+</html>

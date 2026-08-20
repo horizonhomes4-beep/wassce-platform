@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Results — MathCloud Tutorial</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/layout.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  const session = mcRequireStudentSession();
+  mcRenderShell({ role: 'student', active: 'results', title: 'My Results', subtitle: 'Every diagnostic, practice and mock attempt', userName: session?.name || '' });
+  mcGuardActiveDevice(session.studentId, () => { MCModal.deviceLocked(); setTimeout(() => { MCSession.clear(); location.href = 'index.html'; }, 3500); });
+  document.getElementById('mcLogoutBtn').addEventListener('click', async () => { await mcStudentLogout(session.studentId); location.href = 'index.html'; });
+</script>
+<div id="mcMount"></div>
+<template id="tplContent">
+  <div class="filter-bar">
+    <select id="fMode"><option value="">All types</option><option value="diagnostic">Diagnostic</option><option value="practice">Practice</option><option value="mock">Mock exam</option></select>
+    <select id="fSort"><option value="recent">Most recent</option><option value="score-desc">Highest score</option><option value="score-asc">Lowest score</option></select>
+    <span class="filter-count" id="fCount"></span>
+  </div>
+  <div class="table-wrap"><table class="data-table">
+    <thead><tr><th>Test</th><th>Type</th><th>Score</th><th>Date</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+</template>
+<script>
+  document.getElementById('mcPageContent').innerHTML = document.getElementById('tplContent').innerHTML;
+  let ATTEMPTS = [];
+  async function load() {
+    const snap = await db.ref(`attempts/${session.studentId}`).once('value');
+    const obj = snap.val() || {};
+    ATTEMPTS = Object.entries(obj).map(([id, a]) => ({ id, ...a }));
+    render();
+  }
+  function render() {
+    const mode = document.getElementById('fMode').value;
+    const sort = document.getElementById('fSort').value;
+    let list = ATTEMPTS.filter(a => !mode || a.mode === mode);
+    if (sort === 'recent') list.sort((a, b) => b.endedAt - a.endedAt);
+    if (sort === 'score-desc') list.sort((a, b) => (b.scorePct ?? -1) - (a.scorePct ?? -1));
+    if (sort === 'score-asc') list.sort((a, b) => (a.scorePct ?? 999) - (b.scorePct ?? 999));
+    document.getElementById('fCount').textContent = `${list.length} attempt${list.length === 1 ? '' : 's'}`;
+    document.getElementById('rows').innerHTML = list.length ? list.map(a => `
+      <tr>
+        <td><b>${a.title}</b></td>
+        <td><span class="badge badge-navy">${a.mode}</span></td>
+        <td>${a.scorePct !== null && a.scorePct !== undefined ? a.scorePct + '%' : '—'}</td>
+        <td class="text-muted">${new Date(a.endedAt).toLocaleString()}</td>
+        <td><a class="btn btn-ghost btn-sm" href="results.html?id=${a.id}">Review</a></td>
+      </tr>
+    `).join('') : `<tr><td colspan="5"><div class="empty-state"><div class="e-ico">📭</div><p>No attempts yet.</p></div></td></tr>`;
+  }
+  document.getElementById('fMode').addEventListener('change', render);
+  document.getElementById('fSort').addEventListener('change', render);
+  load().catch(() => MCModal.error('Could not load your results', 'Please refresh the page.'));
+</script>
+</body>
+</html>

@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mock Exam Papers — MathCloud Admin</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/device.js"></script>
+<script src="js/admin-common.js"></script>
+<script src="js/seed-data.js"></script>
+<script src="js/layout.js"></script>
+<script>
+  if (!navigator.onLine) window.location.href = 'offline.html';
+  mcWatchConnection();
+  mcRequireAdmin((user) => {
+    mcRenderShell({ role: 'admin', active: 'mock', title: 'Mock Exam Papers', subtitle: 'Match each subject\u2019s Paper 1 / Paper 2 timing to the real WASSCE format', userName: user.email });
+    mcWireAdminLogout();
+    init();
+  });
+</script>
+<div id="mcMount"></div>
+<template id="tplContent">
+  <div class="filter-bar"><input type="search" id="fSearch" placeholder="Search subjects…"><span class="filter-count" id="fCount"></span></div>
+  <div id="list"></div>
+</template>
+<script>
+  document.getElementById('mcPageContent').innerHTML = document.getElementById('tplContent').innerHTML;
+  let SUBJECTS = {};
+
+  async function init() {
+    const snap = await db.ref('subjects').once('value');
+    SUBJECTS = snap.val() || {};
+    render();
+    document.getElementById('fSearch').addEventListener('input', render);
+  }
+
+  function render() {
+    const q = document.getElementById('fSearch').value.toLowerCase();
+    const entries = Object.entries(SUBJECTS).filter(([, s]) => !q || s.name.toLowerCase().includes(q));
+    document.getElementById('fCount').textContent = `${entries.length} subject${entries.length === 1 ? '' : 's'}`;
+    document.getElementById('list').innerHTML = entries.length ? entries.map(([id, s]) => {
+      const obj = { ...WASSCE_PAPER_DEFAULTS.objective, ...(s.papers?.objective || {}) };
+      const theory = { ...WASSCE_PAPER_DEFAULTS.theory, ...(s.papers?.theory || {}) };
+      return `
+      <div class="card card-pad mt-16">
+        <h4>${s.icon || '📘'} ${s.name}</h4>
+        <div class="grid grid-2 mt-16">
+          <div>
+            <b class="text-sm">Paper 1 — Objective</b>
+            <div class="grid grid-2 mt-8">
+              <div class="field"><label>Duration (mins)</label><input type="number" min="5" id="obj-dur-${id}" value="${obj.durationMins}"></div>
+              <div class="field"><label>Question count</label><input type="number" min="5" id="obj-cnt-${id}" value="${obj.questionCount}"></div>
+            </div>
+          </div>
+          <div>
+            <b class="text-sm">Paper 2 — Theory</b>
+            <div class="grid grid-2 mt-8">
+              <div class="field"><label>Duration (mins)</label><input type="number" min="5" id="th-dur-${id}" value="${theory.durationMins}"></div>
+              <div class="field"><label>Question count</label><input type="number" min="1" id="th-cnt-${id}" value="${theory.questionCount}"></div>
+            </div>
+          </div>
+        </div>
+        <button class="btn btn-primary btn-sm" data-save="${id}">Save</button>
+      </div>`;
+    }).join('') : '<div class="empty-state"><div class="e-ico">📝</div><p>No subjects yet.</p></div>';
+
+    document.querySelectorAll('[data-save]').forEach(b => b.addEventListener('click', () => save(b.dataset.save)));
+  }
+
+  async function save(id) {
+    const papers = {
+      objective: { label: WASSCE_PAPER_DEFAULTS.objective.label, durationMins: +document.getElementById(`obj-dur-${id}`).value, questionCount: +document.getElementById(`obj-cnt-${id}`).value },
+      theory: { label: WASSCE_PAPER_DEFAULTS.theory.label, durationMins: +document.getElementById(`th-dur-${id}`).value, questionCount: +document.getElementById(`th-cnt-${id}`).value }
+    };
+    await db.ref(`subjects/${id}/papers`).set(papers);
+    SUBJECTS[id].papers = papers;
+    MCModal.toast(`${SUBJECTS[id].name} paper settings saved.`, 'success');
+  }
+
+  init();
+</script>
+</body>
+</html>
